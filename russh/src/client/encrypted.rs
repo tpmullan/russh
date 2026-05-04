@@ -13,12 +13,11 @@
 // limitations under the License.
 //
 use std::convert::TryInto;
-use std::str::FromStr;
 
 use bytes::Bytes;
 use log::{debug, error, info, trace, warn};
 use ssh_encoding::{Decode, Encode, Reader};
-use ssh_key::{Algorithm, PublicKey, Signature};
+use ssh_key::{Algorithm, HashAlg, PublicKey, Signature};
 
 use super::IncomingSshPacket;
 use crate::auth::AuthRequest;
@@ -484,14 +483,10 @@ impl Session {
     fn handle_server_sig_algs_ext(&mut self, r: &mut impl Reader) -> Result<(), Error> {
         let algs = NameList::decode(r)?;
         debug!("* server-sig-algs");
-        self.server_sig_algs = Some(
-            algs.iter()
-                .filter_map(|x| Algorithm::from_str(x).ok())
-                .inspect(|x| {
-                    debug!("  * {x:?}");
-                })
-                .collect::<Vec<_>>(),
-        );
+        for alg in &algs.0 {
+            debug!("  * {alg:?}");
+        }
+        self.server_sig_algs = Some(algs.0);
         Ok(())
     }
 
@@ -1551,8 +1546,7 @@ impl Encrypted {
                     "publickey".encode(&mut self.write)?;
                     self.write.push(0); // This is a probe
 
-                    cert.algorithm()
-                        .with_hash_alg(hash_alg)
+                    cert.algorithm().with_hash_alg(hash_alg)
                         .to_certificate_type()
                         .encode(&mut self.write)?;
                     cert.to_bytes()?.as_slice().encode(&mut self.write)?;
@@ -1635,7 +1629,7 @@ impl Encrypted {
         &mut self,
         user: &str,
         key: &PublicKeyOrCertificate,
-        certificate_hash_alg: Option<ssh_key::HashAlg>,
+        certificate_hash_alg: Option<HashAlg>,
         buffer: &mut Vec<u8>,
     ) -> Result<usize, crate::Error> {
         buffer.clear();
@@ -1650,8 +1644,7 @@ impl Encrypted {
 
         match key {
             PublicKeyOrCertificate::Certificate(cert) => {
-                cert.algorithm()
-                    .with_hash_alg(certificate_hash_alg)
+                cert.algorithm().with_hash_alg(certificate_hash_alg)
                     .to_certificate_type()
                     .encode(buffer)?;
                 cert.to_bytes()?.encode(buffer)?;
@@ -1720,5 +1713,46 @@ impl Encrypted {
             }
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod rsa_certificate_tests {
+    use super::*;
+
+    #[test]
+    fn rsa_certificate_auth_algorithm_keeps_legacy_rsa_without_hash() {
+        assert_eq!(
+            (Algorithm::Rsa { hash: None }).with_hash_alg(None),
+            Algorithm::Rsa { hash: None }
+        );
+    }
+
+    #[test]
+    fn rsa_certificate_auth_algorithm_respects_sha512() {
+        assert_eq!(
+            (Algorithm::Rsa { hash: None }).with_hash_alg(Some(HashAlg::Sha512)),
+            Algorithm::Rsa {
+                hash: Some(HashAlg::Sha512)
+            }
+        );
+    }
+
+    #[test]
+    fn rsa_certificate_auth_algorithm_keeps_non_rsa() {
+        assert_eq!(
+            (Algorithm::Ed25519).with_hash_alg(None),
+            Algorithm::Ed25519
+        );
+    }
+
+    #[test]
+    fn rsa_certificate_auth_algorithm_respects_explicit_rsa_hash() {
+        assert_eq!(
+            (Algorithm::Rsa { hash: None }).with_hash_alg(Some(HashAlg::Sha256)),
+            Algorithm::Rsa {
+                hash: Some(HashAlg::Sha256)
+            }
+        );
     }
 }

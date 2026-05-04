@@ -48,7 +48,9 @@ use kex::ClientKex;
 use log::{debug, error, trace, warn};
 use russh_util::time::Instant;
 use ssh_encoding::{Decode, Encode};
-use ssh_key::{Algorithm, Certificate, HashAlg, PublicKey};
+#[cfg(test)]
+use ssh_key::Algorithm;
+use ssh_key::{Certificate, HashAlg, PrivateKey, PublicKey};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::pin;
 use tokio::sync::mpsc::{
@@ -80,6 +82,103 @@ mod session;
 #[cfg(test)]
 mod test;
 
+#[cfg(test)]
+mod rsa_hash_tests {
+    use super::*;
+
+    #[test]
+    fn select_rsa_hash_from_server_sig_algs_prefers_sha512() {
+        let algs = vec![
+            "rsa-sha2-256-cert-v01@openssh.com".to_string(),
+            "rsa-sha2-512-cert-v01@openssh.com".to_string(),
+            "ssh-rsa-cert-v01@openssh.com".to_string(),
+        ];
+
+        assert_eq!(
+            select_rsa_hash_from_server_sig_algs(
+                &algs,
+                "rsa-sha2-512-cert-v01@openssh.com",
+                "rsa-sha2-256-cert-v01@openssh.com",
+                "ssh-rsa-cert-v01@openssh.com",
+            ),
+            Some(Some(HashAlg::Sha512))
+        );
+    }
+
+    #[test]
+    fn select_rsa_hash_from_server_sig_algs_falls_back_to_sha256() {
+        let algs = vec![
+            "ssh-rsa-cert-v01@openssh.com".to_string(),
+            "rsa-sha2-256-cert-v01@openssh.com".to_string(),
+        ];
+
+        assert_eq!(
+            select_rsa_hash_from_server_sig_algs(
+                &algs,
+                "rsa-sha2-512-cert-v01@openssh.com",
+                "rsa-sha2-256-cert-v01@openssh.com",
+                "ssh-rsa-cert-v01@openssh.com",
+            ),
+            Some(Some(HashAlg::Sha256))
+        );
+    }
+
+    #[test]
+    fn select_rsa_hash_from_server_sig_algs_keeps_legacy_when_only_legacy_is_available() {
+        let algs = vec!["ssh-rsa-cert-v01@openssh.com".to_string()];
+
+        assert_eq!(
+            select_rsa_hash_from_server_sig_algs(
+                &algs,
+                "rsa-sha2-512-cert-v01@openssh.com",
+                "rsa-sha2-256-cert-v01@openssh.com",
+                "ssh-rsa-cert-v01@openssh.com",
+            ),
+            Some(None)
+        );
+    }
+}
+
+fn select_rsa_hash_from_server_sig_algs(
+    server_sig_algs: &[String],
+    sha512_name: &str,
+    sha256_name: &str,
+    legacy_name: &str,
+) -> Option<Option<HashAlg>> {
+    [
+        (sha512_name, Some(HashAlg::Sha512)),
+        (sha256_name, Some(HashAlg::Sha256)),
+        (legacy_name, None),
+    ]
+    .into_iter()
+    .find_map(|(name, hash_alg)| {
+        server_sig_algs
+            .iter()
+            .any(|alg| alg == name)
+            .then_some(hash_alg)
+    })
+}
+
+/// Private key and hash selection for OpenSSH certificate authentication.
+pub enum CertificateAuthKey {
+    /// Select the RSA hash using the server's advertised algorithms.
+    Automatic(Arc<PrivateKey>),
+    /// Use the hash configured on the key.
+    Explicit(PrivateKeyWithHashAlg),
+}
+
+impl From<Arc<PrivateKey>> for CertificateAuthKey {
+    fn from(key: Arc<PrivateKey>) -> Self {
+        Self::Automatic(key)
+    }
+}
+
+impl From<PrivateKeyWithHashAlg> for CertificateAuthKey {
+    fn from(key: PrivateKeyWithHashAlg) -> Self {
+        Self::Explicit(key)
+    }
+}
+
 /// Actual client session's state.
 ///
 /// It is in charge of multiplexing and keeping track of various channels
@@ -100,7 +199,7 @@ pub struct Session {
     inbound_channel_sender: Sender<Msg>,
     inbound_channel_receiver: Receiver<Msg>,
     open_global_requests: VecDeque<GlobalRequestResponse>,
-    server_sig_algs: Option<Vec<Algorithm>>,
+    server_sig_algs: Option<Vec<String>>,
     /// Number of EXT_INFO messages received (RFC 8308 allows at most two).
     ext_info_count: u8,
     /// USERAUTH_REQUESTs sent and not yet answered with success or failure
@@ -236,7 +335,7 @@ pub enum Msg {
         reply_channel: oneshot::Sender<()>,
     },
     GetServerSigAlgs {
-        reply_channel: oneshot::Sender<Option<Vec<Algorithm>>>,
+        reply_channel: oneshot::Sender<Option<Vec<String>>>,
     },
     /// Send a keepalive packet to the remote
     Keepalive {
@@ -527,27 +626,50 @@ impl<H: Handler> Handle<H> {
         self.wait_recv_reply().await
     }
 
-    /// Perform public OpenSSH Certificate-based SSH authentication
+    /// Perform public OpenSSH Certificate-based SSH authentication.
     ///
-    /// For RSA keys, the hash algorithm of `key` is used for both the
-    /// certificate type in the request and the signature.
-    /// [`Handle::best_supported_rsa_hash`] returns the best hash the server
-    /// supports
+    /// Passing an `Arc<PrivateKey>` selects the RSA hash from the server's
+    /// advertised signature algorithms. Passing a `PrivateKeyWithHashAlg`
+    /// uses the specified hash for the certificate type and signature.
     pub async fn authenticate_openssh_cert<U: Into<String>>(
         &mut self,
         user: U,
-        key: PrivateKeyWithHashAlg,
+        key: impl Into<CertificateAuthKey>,
         cert: Certificate,
     ) -> Result<AuthResult, crate::Error> {
-        let user = user.into();
+        let key = match key.into() {
+            CertificateAuthKey::Automatic(key) => {
+                let hash_alg = if key.algorithm().is_rsa() {
+                    self.best_supported_rsa_certificate_hash().await?.flatten()
+                } else {
+                    None
+                };
+                PrivateKeyWithHashAlg::new(key, hash_alg)
+            }
+            CertificateAuthKey::Explicit(key) => key,
+        };
         self.sender
             .send(Msg::Authenticate {
-                user,
+                user: user.into(),
                 method: auth::Method::OpenSshCertificate { key, cert },
             })
             .await
             .map_err(|_| crate::Error::SendError)?;
         self.wait_recv_reply().await
+    }
+
+    /// Perform public OpenSSH Certificate-based SSH authentication with an
+    /// explicit RSA signature hash. For RSA certificates, `None` selects the
+    /// legacy `ssh-rsa-cert-v01@openssh.com` algorithm.
+    pub async fn authenticate_openssh_cert_with_hash<U: Into<String>>(
+        &mut self,
+        user: U,
+        key: Arc<PrivateKey>,
+        cert: Certificate,
+        hash_alg: Option<HashAlg>,
+    ) -> Result<AuthResult, crate::Error> {
+        self.authenticate_openssh_cert(user, PrivateKeyWithHashAlg::new(key, hash_alg), cert)
+            .await
     }
 
     /// Authenticate using a custom method that implements the
@@ -817,8 +939,26 @@ impl<H: Handler> Handle<H> {
         Ok(())
     }
 
-    /// Returns the best RSA hash algorithm supported by the server,
-    /// as indicated by the `server-sig-algs` extension.
+    async fn server_sig_algs(&self) -> Result<Option<Vec<String>>, Error> {
+        // Wait for the extension info from the server
+        #[cfg(not(target_arch = "wasm32"))]
+        self.await_extension_info("server-sig-algs".into()).await?;
+
+        let (sender, receiver) = oneshot::channel();
+
+        self.sender
+            .send(Msg::GetServerSigAlgs {
+                reply_channel: sender,
+            })
+            .await
+            .map_err(|_| crate::Error::SendError)?;
+
+        receiver.await.map_err(|_| Error::Inconsistent)
+    }
+
+    /// Returns the best RSA hash algorithm supported by the server for plain
+    /// public-key authentication, as indicated by the `server-sig-algs`
+    /// extension.
     /// If the server does not support the extension,
     /// `None` is returned. In this case you may still attempt an authentication
     /// with `rsa-sha2-256` or `rsa-sha2-512` and hope for the best.
@@ -833,30 +973,31 @@ impl<H: Handler> Handle<H> {
     /// If this method returns `None` once, then for most SSH servers
     /// you can assume that it will return `None` every time.
     pub async fn best_supported_rsa_hash(&self) -> Result<Option<Option<HashAlg>>, Error> {
-        // Wait for the extension info from the server
-        #[cfg(not(target_arch = "wasm32"))]
-        self.await_extension_info("server-sig-algs".into()).await?;
+        if let Some(server_sig_algs) = self.server_sig_algs().await? {
+            return Ok(select_rsa_hash_from_server_sig_algs(
+                &server_sig_algs,
+                "rsa-sha2-512",
+                "rsa-sha2-256",
+                "ssh-rsa",
+            ));
+        }
 
-        let (sender, receiver) = oneshot::channel();
+        Ok(None)
+    }
 
-        self.sender
-            .send(Msg::GetServerSigAlgs {
-                reply_channel: sender,
-            })
-            .await
-            .map_err(|_| crate::Error::SendError)?;
-
-        if let Some(ssa) = receiver.await.map_err(|_| Error::Inconsistent)? {
-            let possible_algs = [
-                Some(ssh_key::HashAlg::Sha512),
-                Some(ssh_key::HashAlg::Sha256),
-                None,
-            ];
-            for alg in possible_algs.into_iter() {
-                if ssa.contains(&Algorithm::Rsa { hash: alg }) {
-                    return Ok(Some(alg));
-                }
-            }
+    /// Returns the best RSA hash algorithm supported by the server for OpenSSH
+    /// certificate authentication, as indicated by the `server-sig-algs`
+    /// extension.
+    pub async fn best_supported_rsa_certificate_hash(
+        &self,
+    ) -> Result<Option<Option<HashAlg>>, Error> {
+        if let Some(server_sig_algs) = self.server_sig_algs().await? {
+            return Ok(select_rsa_hash_from_server_sig_algs(
+                &server_sig_algs,
+                "rsa-sha2-512-cert-v01@openssh.com",
+                "rsa-sha2-256-cert-v01@openssh.com",
+                "ssh-rsa-cert-v01@openssh.com",
+            ));
         }
 
         Ok(None)
