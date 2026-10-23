@@ -11,6 +11,20 @@ Russh gives you direct access to the SSH protocol: channels, authentication, key
 - **Broad interoperability** - safe algorithms by default, with opt-in support for legacy ones
 - **Safety-focused** - panics, `unwrap`/`expect` and unchecked indexing are denied by default
 
+## RSA certificate authentication fork
+
+This fork is based on upstream russh main (`ba6e2c1`), which includes
+v0.65.4. Passing an `Arc<PrivateKey>` to `authenticate_openssh_cert` selects an
+RSA hash from `server-sig-algs`, including plain RSA algorithm aliases
+advertised by OpenSSH servers. Disk-key authentication uses the same hash
+for the probe, signed request, and signature. Callers can select a hash with
+`PrivateKeyWithHashAlg` or `authenticate_openssh_cert_with_hash`.
+Agent-backed certificate authentication uses the caller's hash selection.
+
+Regression tests cover SHA-512, SHA-256, legacy RSA, non-RSA certificates, and
+alias selection. The disk-key test verifies both the encoded wire algorithm
+and the resulting signature; upstream agent-certificate tests are retained.
+
 ## Getting started
 
 Add russh to your `Cargo.toml`, choosing a crypto backend feature (see below):
