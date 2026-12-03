@@ -1054,21 +1054,21 @@ mod tests {
     #[test]
     fn mldsa44_ed25519_key_roundtrip() {
         use crate::{private::KeypairData, public::KeyData};
-        use encoding::{Decode, Reader as _};
+        use encoding::Decode;
 
         let keypair = MlDsa44Ed25519Keypair::from_seed(&[7; 64]).unwrap();
 
         // Public key wire-format round-trips and reports the correct algorithm.
         let public: KeyData = keypair.public.clone().into();
         let encoded = public.encode_vec().unwrap();
-        let decoded = KeyData::decode(&mut encoded.as_slice().into_decoder().unwrap()).unwrap();
+        let decoded = KeyData::decode(&mut encoded.as_slice()).unwrap();
         assert_eq!(decoded, public);
         assert_eq!(decoded.algorithm(), Algorithm::MlDsa44Ed25519);
 
         // Keypair wire-format round-trips.
         let keypair_data = KeypairData::from(keypair);
         let encoded = keypair_data.encode_vec().unwrap();
-        let decoded = KeypairData::decode(&mut encoded.as_slice().into_decoder().unwrap()).unwrap();
+        let decoded = KeypairData::decode(&mut encoded.as_slice()).unwrap();
         assert_eq!(decoded, keypair_data);
     }
 
@@ -1078,7 +1078,7 @@ mod tests {
     #[test]
     fn mldsa44_ed25519_mismatched_public_key_is_rejected() {
         use crate::private::KeypairData;
-        use encoding::{Decode, Reader as _};
+        use encoding::Decode;
 
         let keypair = MlDsa44Ed25519Keypair::from_seed(&[7; 64]).unwrap();
         let mut encoded = KeypairData::from(keypair).encode_vec().unwrap();
@@ -1088,7 +1088,7 @@ mod tests {
         let public_key_end = encoded.len() - 4 - 64;
         encoded[public_key_end - 1] ^= 1;
 
-        assert!(KeypairData::decode(&mut encoded.as_slice().into_decoder().unwrap()).is_err());
+        assert!(KeypairData::decode(&mut encoded.as_slice()).is_err());
     }
 
     #[test]
@@ -1114,7 +1114,8 @@ mod tests {
     fn sign_and_verify_rsa_sha1() {
         use encoding::Decode;
 
-        let key = PublicKey::from_openssh(include_str!("../tests/examples/id_rsa_3072.pub")).unwrap();
+        let key = crate::PublicKey::from_openssh(include_str!("../tests/examples/id_rsa_3072.pub"))
+            .unwrap();
         let key = key.key_data().rsa().unwrap();
         let encoded = hex!(
             "000000077373682d727361000001809485247d72bf853272c86dd8c1c3fa0d2bebcdea9d91a376525a4bcc4a9ca2b19d31af48cfc07da086b244c65b37f3eb8fcab9661ccf777ed2f45404dd602b405526e19323f065b44d19f1bbda3eaf87b922b01049fcd8b82f08ffab6582e8427b0af3305f32961816d499d7b4925c1293b2d658dc6ca7cfb2d47c203c7d9512c0ee33e3d74f362d339a112fc94a74e8f388fc7fd1e9b95c7dd94e62ff16c9463476b7cf0e42af0f17fd2b9e325a50fc40ffd02b4a39e692727186b47c8ce9d7037de7e94615966df462238e214e7440bedabc5fbf79cfa93b96be5f27268da7c1ae2246bcabcc18a0d2c507be8727d04e41ed38686e5c455c159ee371f477668e89720191a72fbdb4eef86f1aa5c3596cefad12b20b1a1220accf6145f8583d7559751b2d0445e2e8a8fda85bf30f24b446ac6d0b943f7c519e5a021b1468cf120ed565d95ed8ddf022f97537ec5491226198ec58dd96c6bd218ddb237aa80785ceafa7722f1d2ba3e39dce2a9fdb0038f4124e2aa27d28eef927d87c8708f6"
