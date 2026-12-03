@@ -1,5 +1,6 @@
 [workspace]
 members = ["russh", "russh-config", "cryptovec", "pageant", "russh-util"]
+exclude = ["vendor/ssh-key"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -18,7 +19,8 @@ sha1 = { version = "0.11", features = ["oid"] }
 sha2 = { version = "0.11", features = ["oid"] }
 signature = "3"
 ssh-encoding = { version = "0.3", features = ["bytes"] }
-ssh-key = { version = "=0.7.0-rc.12", features = [
+# Use the documented backport until ssh-key publishes composite signatures.
+ssh-key = { path = "vendor/ssh-key", features = [
     "ed25519",
     "p256",
     "p384",

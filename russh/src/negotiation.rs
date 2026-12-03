@@ -236,6 +236,8 @@ impl Preferred {
                 hash: Some(HashAlg::Sha256),
             },
             Algorithm::Rsa { hash: None },
+            #[cfg(feature = "mldsa44-ed25519")]
+            Algorithm::MlDsa44Ed25519,
         ]),
         cipher: Cow::Borrowed(CIPHER_ORDER),
         mac: Cow::Borrowed(SAFE_HMAC_ORDER),

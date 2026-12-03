@@ -39,19 +39,25 @@ pub trait Verify {
 
 /// Upper bound on certificate nesting in a key blob.
 const MAX_CERT_NESTING: usize = 8;
+pub(crate) const MLDSA44_ED25519_CERT: &str = "ssh-mldsa44-ed25519-cert";
 
 /// Reject key/certificate blobs nested deeply enough to overflow the stack.
 ///
 /// `ssh-key` decodes a certificate's `signature_key` with `KeyData::decode`,
 /// which recurses into another certificate with no depth limit, so a crafted
-/// pre-auth blob aborts the process. Every nesting level must carry its own
-/// `*-cert-v01@*` algorithm name, so counting that marker bounds the depth.
+/// pre-auth blob aborts the process. Every nesting level must carry a
+/// certificate algorithm name, so counting the certificate markers bounds the
+/// depth.
 /// A legitimate certificate has one (its CA key is a plain key).
 // ponytail: substring count can over-count markers inside opaque fields; the
 // limit leaves headroom. Drop once ssh-key caps the depth itself.
 pub(crate) fn check_cert_nesting(blob: &[u8]) -> Result<(), ssh_key::Error> {
-    const MARKER: &[u8] = b"-cert-v01@";
-    if blob.windows(MARKER.len()).filter(|w| *w == MARKER).count() > MAX_CERT_NESTING {
+    const MARKERS: &[&[u8]] = &[b"-cert-v01@", MLDSA44_ED25519_CERT.as_bytes()];
+    let certificates = MARKERS.iter().flat_map(|&marker| {
+        blob.windows(marker.len())
+            .filter(move |&window| window == marker)
+    });
+    if certificates.take(MAX_CERT_NESTING + 1).count() > MAX_CERT_NESTING {
         return Err(ssh_key::Error::CertificateFieldInvalid(
             ssh_key::certificate::Field::SignatureKey,
         ));
@@ -134,6 +140,8 @@ pub const ALL_KEY_TYPES: &[Algorithm] = &[
         curve: EcdsaCurve::NistP521,
     },
     Algorithm::Ed25519,
+    #[cfg(feature = "mldsa44-ed25519")]
+    Algorithm::MlDsa44Ed25519,
     #[cfg(feature = "rsa")]
     Algorithm::Rsa { hash: None },
     #[cfg(feature = "rsa")]

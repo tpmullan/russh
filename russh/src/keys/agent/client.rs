@@ -305,9 +305,7 @@ impl<S: AgentStream + Unpin> AgentClient<S> {
                 let key_blob = Bytes::decode(&mut r)?;
                 let comment = String::decode(&mut r)?;
 
-                // Check if blob starts with a certificate algorithm by reading the algorithm string.
-                // Certificate algorithms end with "-cert-v01@openssh.com".
-                // This avoids parsing the blob twice for regular keys.
+                // Identify certificate blobs before parsing the key.
                 key::check_cert_nesting(&key_blob)?;
                 let identity = if Self::is_certificate_blob(&key_blob) {
                     match Certificate::decode(&mut key_blob.as_ref()) {
@@ -333,7 +331,6 @@ impl<S: AgentStream + Unpin> AgentClient<S> {
     }
 
     /// Check if a key blob appears to be a certificate by examining the algorithm prefix.
-    /// Certificate algorithms end with "-cert-v01@openssh.com".
     fn is_certificate_blob(blob: &[u8]) -> bool {
         // The blob starts with a length-prefixed string containing the algorithm name.
         // Read the length (4 bytes, big-endian) and then the algorithm string.
@@ -345,7 +342,7 @@ impl<S: AgentStream + Unpin> AgentClient<S> {
             return false;
         };
         if let Ok(alg_str) = str::from_utf8(alg_bytes) {
-            alg_str.ends_with("-cert-v01@openssh.com")
+            alg_str.ends_with("-cert-v01@openssh.com") || alg_str == key::MLDSA44_ED25519_CERT
         } else {
             false
         }
