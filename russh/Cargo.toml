@@ -111,13 +111,14 @@ tokio = { workspace = true, features = [
 ] }
 
 [features]
-default = ["flate2", "aws-lc-rs", "rsa"]
+default = ["flate2", "aws-lc-rs", "rsa", "mldsa44-ed25519"]
 # Crypto backends: enable at least one of `aws-lc-rs` or `ring`.
 aws-lc-rs = ["dep:aws-lc-rs"] # Default crypto backend.
 # Danger: 3DES cipher is insecure.
 des = ["dep:des"]
 # Danger: DSA algorithm is insecure.
 dsa = ["ssh-key/dsa"]
+mldsa44-ed25519 = ["ssh-key/unstable-mldsa-eddsa"]
 ring = ["dep:ring"]                           # Alternative crypto backend.
 rsa = ["dep:rsa", "dep:pkcs1", "ssh-key/rsa"]
 serde = ["ssh-key/serde"]

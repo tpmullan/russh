@@ -17,12 +17,12 @@ use std::future::Future;
 use std::ops::Deref;
 use std::str::FromStr;
 
-use ssh_key::{Certificate, HashAlg};
+use ssh_key::{Algorithm, Certificate, HashAlg};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 use zeroize::Zeroize;
 
-use crate::helpers::NameList;
+use crate::helpers::{AlgorithmExt, NameList};
 use crate::keys::PrivateKeyWithHashAlg;
 use crate::keys::agent::AgentIdentity;
 
@@ -304,6 +304,27 @@ pub enum Method {
         mechanism_oids: Vec<Vec<u8>>,
     },
     // Hostbased,
+}
+
+impl Method {
+    pub(crate) fn permits_public_key_algorithms(&self, allowed: &[Algorithm]) -> bool {
+        match self {
+            Self::PublicKey { key } | Self::PublicKeyDirect { key } => {
+                allowed.contains(&key.algorithm())
+            }
+            Self::OpenSshCertificate { key, cert } => {
+                allowed.contains(&key.algorithm())
+                    && allowed.contains(&cert.algorithm().with_hash_alg(key.hash_alg()))
+            }
+            Self::FuturePublicKey { key, hash_alg } => {
+                allowed.contains(&key.algorithm().with_hash_alg(*hash_alg))
+            }
+            Self::FutureCertificate { cert, hash_alg } => {
+                allowed.contains(&cert.algorithm().with_hash_alg(*hash_alg))
+            }
+            _ => true,
+        }
+    }
 }
 
 impl Drop for Method {

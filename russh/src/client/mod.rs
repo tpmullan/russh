@@ -48,9 +48,7 @@ use kex::ClientKex;
 use log::{debug, error, trace, warn};
 use russh_util::time::Instant;
 use ssh_encoding::{Decode, Encode};
-#[cfg(test)]
-use ssh_key::Algorithm;
-use ssh_key::{Certificate, HashAlg, PrivateKey, PublicKey};
+use ssh_key::{Algorithm, Certificate, HashAlg, PrivateKey, PublicKey};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::pin;
 use tokio::sync::mpsc::{
@@ -1810,6 +1808,19 @@ impl Session {
     fn handle_msg(&mut self, msg: Msg) -> Result<(), crate::Error> {
         match msg {
             Msg::Authenticate { user, method } => {
+                if self
+                    .common
+                    .config
+                    .public_key_auth_algorithms
+                    .as_deref()
+                    .is_some_and(|allowed| !method.permits_public_key_algorithms(allowed))
+                {
+                    let _ = self.sender.send(Reply::AuthFailure {
+                        proceed_with_methods: MethodSet::empty(),
+                        partial_success: false,
+                    });
+                    return Ok(());
+                }
                 self.write_auth_request_if_needed(&user, method)?;
             }
             Msg::Signed { .. } | Msg::SignFailed => {}
@@ -2965,6 +2976,10 @@ pub struct Config {
     pub channel_buffer_size: usize,
     /// Lists of preferred algorithms.
     pub preferred: negotiation::Preferred,
+    /// Allowed signing algorithms for public-key authentication. `None`
+    /// allows any supported algorithm. A disallowed key is rejected locally,
+    /// before sending the authentication request or invoking a signer.
+    pub public_key_auth_algorithms: Option<Cow<'static, [Algorithm]>>,
     /// Time after which the connection is garbage-collected.
     pub inactivity_timeout: Option<std::time::Duration>,
     /// If nothing is received from the server for this amount of time, send a keepalive message.
@@ -2993,6 +3008,7 @@ impl Default for Config {
             maximum_packet_size: 32768,
             channel_buffer_size: 100,
             preferred: Default::default(),
+            public_key_auth_algorithms: None,
             inactivity_timeout: None,
             keepalive_interval: None,
             keepalive_max: 3,

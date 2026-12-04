@@ -25,6 +25,40 @@ Regression tests cover SHA-512, SHA-256, legacy RSA, non-RSA certificates, and
 alias selection. The disk-key test verifies both the encoded wire algorithm
 and the resulting signature; upstream agent-certificate tests are retained.
 
+## Post-quantum SSH keys
+
+The default `mldsa44-ed25519` feature adds the OpenSSH 10.6
+`ssh-mldsa44-ed25519` host and user key type, including OpenSSH key files,
+`known_hosts`, `authorized_keys`, and SSH-agent authentication. Generate a
+key with `PrivateKey::random(&mut rand::rng(), Algorithm::MlDsa44Ed25519)`
+and use the existing public-key or agent authentication APIs.
+
+Restrict a client to the hybrid KEX, host key, and public-key signing algorithms
+by using this configuration with your usual host trust handler.
+
+```rust
+use std::borrow::Cow;
+use russh::{Preferred, client, kex, keys::Algorithm};
+
+let config = client::Config {
+    preferred: Preferred {
+        kex: Cow::Borrowed(&[kex::MLKEM768X25519_SHA256]),
+        key: Cow::Borrowed(&[Algorithm::MlDsa44Ed25519]),
+        ..Preferred::DEFAULT
+    },
+    public_key_auth_algorithms: Some(Cow::Borrowed(&[Algorithm::MlDsa44Ed25519])),
+    ..client::Config::default()
+};
+```
+
+The OpenSSH interop test uses disposable keys, a loopback server, and a separate
+agent. Set `OPENSSH_10_6_PREFIX` to an OpenSSH 10.6 installation with tools in
+`bin` and `sshd` in `sbin`, then run:
+
+```sh
+cargo test --locked -p russh --test openssh_mldsa44_ed25519 -- --ignored
+```
+
 ## Getting started
 
 Add russh to your `Cargo.toml`, choosing a crypto backend feature (see below):
